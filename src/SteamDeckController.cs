@@ -37,6 +37,17 @@ namespace CUSteamDeckMod
         private bool _suppressSwapHandsUntilXReleased;
         private bool _suppressInventoryUntilYReleased;
 
+        // Layer-end savePanel state
+        private bool _wasSavePanelOpen;
+        private bool _ignoreSaveLeftWhileHeld;
+        private bool _ignoreSaveRightWhileHeld;
+        private Button _saveAndExitButton;
+        private Button _continueRunButton;
+
+        // Cutscene ending/surface art screen state (SurfaceBreachCutscene, MercEnding, EscapeEnding)
+        private bool _wasCutsceneArtActive;
+        private bool _ignoreCutsceneAdvanceWhileHeld;
+
         private void OnEnable()
         {
             SceneManager.sceneLoaded += OnSceneLoaded;
@@ -55,6 +66,13 @@ namespace CUSteamDeckMod
             _suppressJumpUntilAReleased = false;
             _suppressSwapHandsUntilXReleased = false;
             _suppressInventoryUntilYReleased = false;
+            _wasSavePanelOpen = false;
+            _ignoreSaveLeftWhileHeld = false;
+            _ignoreSaveRightWhileHeld = false;
+            _saveAndExitButton = null;
+            _continueRunButton = null;
+            _wasCutsceneArtActive = false;
+            _ignoreCutsceneAdvanceWhileHeld = false;
             SmartPickupController.Reset();
             LiquidTransferNavController.Reset();
             TradeNavController.Reset();
@@ -229,11 +247,12 @@ namespace CUSteamDeckMod
                     InputHooks.SetVirtualAction("toggleinventory", false, true, false);
                 }
 
-                // World D-Pad priority: 1) SmartPickup [↓] Info, 2) Gun HUD (← Rack, ↓ Mag, → Safety), 3) World binds
-                bool holdingLootInfo = SmartPickupController.IsHoldingInfo;
-                bool gunHudActive = !holdingLootInfo && GunHudController.Update(pc);
+                // World D-Pad priority: 1) Layer-end savePanel, 2) SmartPickup [↓] Info, 3) Gun HUD (← Rack, ↓ Mag, → Safety), 4) World binds
+                bool savePanelActive = UpdateSavePanelControls();
+                bool holdingLootInfo = !savePanelActive && SmartPickupController.IsHoldingInfo;
+                bool gunHudActive = !savePanelActive && !holdingLootInfo && GunHudController.Update(pc);
 
-                if (!holdingLootInfo && !gunHudActive)
+                if (!savePanelActive && !holdingLootInfo && !gunHudActive)
                 {
                     if (GamepadInput.GetButtonDown(GamepadButton.DPadLeft))
                     {
@@ -252,7 +271,7 @@ namespace CUSteamDeckMod
                     GamepadInput.GetButtonUp(GamepadButton.DPadUp)
                 );
 
-                if (!holdingLootInfo && !gunHudActive)
+                if (!savePanelActive && !holdingLootInfo && !gunHudActive)
                 {
                     InputHooks.SetVirtualAction(
                         "expanddesc",
@@ -262,14 +281,24 @@ namespace CUSteamDeckMod
                     );
                 }
             }
-            else if (InventoryNavController.IsActive && !TradeNavController.IsMenuOpen && !consumedYForLootMenu && GamepadInput.GetButtonDown(GamepadButton.Y))
+            else
             {
-                // Y also closes inventory cleanly (outside trade menu, where Y toggles focus sides)
-                InputHooks.SetVirtualAction("toggleinventory", false, true, false);
+                if (_wasSavePanelOpen)
+                {
+                    ResetSavePanelState();
+                }
+
+                if (InventoryNavController.IsActive && !TradeNavController.IsMenuOpen && !consumedYForLootMenu && GamepadInput.GetButtonDown(GamepadButton.Y))
+                {
+                    // Y also closes inventory cleanly (outside trade menu, where Y toggles focus sides)
+                    InputHooks.SetVirtualAction("toggleinventory", false, true, false);
+                }
             }
 
+            bool cutsceneArtActive = UpdateCutsceneArtControls();
+
             // View -> Health Menu (R) | Menu -> Crafting Menu (C)
-            if (pc != null && !PauseHandler.paused && SettingsMenu.instance == null && !SmartPickupController.IsSlotMenuOpen && !ScrollableText.textExists && !CraftingNavController.IsTypingInSearch)
+            if (pc != null && !PauseHandler.paused && SettingsMenu.instance == null && !SmartPickupController.IsSlotMenuOpen && !ScrollableText.textExists && !CraftingNavController.IsTypingInSearch && !cutsceneArtActive)
             {
                 if (GamepadInput.GetButtonDown(GamepadButton.View))
                 {
@@ -546,6 +575,171 @@ namespace CUSteamDeckMod
             }
         }
 
+        private void ResetSavePanelState()
+        {
+            _wasSavePanelOpen = false;
+            _ignoreSaveLeftWhileHeld = false;
+            _ignoreSaveRightWhileHeld = false;
+            _saveAndExitButton = null;
+            _continueRunButton = null;
+        }
+
+        private static bool IsSavePanelOpen()
+        {
+            return WorldGeneration.world != null
+                && WorldGeneration.world.savePanel != null
+                && WorldGeneration.world.savePanel.activeSelf
+                && !PauseHandler.paused
+                && SettingsMenu.instance == null;
+        }
+
+        private bool UpdateSavePanelControls()
+        {
+            if (!IsSavePanelOpen())
+            {
+                if (_wasSavePanelOpen) ResetSavePanelState();
+                return false;
+            }
+
+            if (!_wasSavePanelOpen)
+            {
+                _wasSavePanelOpen = true;
+                _ignoreSaveLeftWhileHeld = GamepadInput.GetButton(GamepadButton.DPadLeft);
+                _ignoreSaveRightWhileHeld = GamepadInput.GetButton(GamepadButton.DPadRight);
+                CacheSavePanelButtons();
+            }
+
+            if (_ignoreSaveLeftWhileHeld && !GamepadInput.GetButton(GamepadButton.DPadLeft))
+            {
+                _ignoreSaveLeftWhileHeld = false;
+            }
+            if (_ignoreSaveRightWhileHeld && !GamepadInput.GetButton(GamepadButton.DPadRight))
+            {
+                _ignoreSaveRightWhileHeld = false;
+            }
+
+            if (!_ignoreSaveLeftWhileHeld && GamepadInput.GetButtonDown(GamepadButton.DPadLeft))
+            {
+                if (_saveAndExitButton != null && _saveAndExitButton.interactable)
+                {
+                    _saveAndExitButton.onClick.Invoke();
+                }
+                else
+                {
+                    WorldGeneration.world.SaveAndExit();
+                }
+                ResetSavePanelState();
+            }
+            else if (!_ignoreSaveRightWhileHeld && GamepadInput.GetButtonDown(GamepadButton.DPadRight))
+            {
+                if (_continueRunButton != null && _continueRunButton.interactable)
+                {
+                    _continueRunButton.onClick.Invoke();
+                }
+                else
+                {
+                    WorldGeneration.world.ContinueRun();
+                }
+                ResetSavePanelState();
+            }
+
+            return true;
+        }
+
+        private void CacheSavePanelButtons()
+        {
+            _saveAndExitButton = null;
+            _continueRunButton = null;
+            if (WorldGeneration.world == null || WorldGeneration.world.savePanel == null) return;
+
+            Button[] buttons = WorldGeneration.world.savePanel.GetComponentsInChildren<Button>(true);
+            for (int i = 0; i < buttons.Length; i++)
+            {
+                Button b = buttons[i];
+                if (b == null) continue;
+                int evtCount = b.onClick.GetPersistentEventCount();
+                for (int e = 0; e < evtCount; e++)
+                {
+                    string method = b.onClick.GetPersistentMethodName(e);
+                    if (method == "SaveAndExit") _saveAndExitButton = b;
+                    else if (method == "ContinueRun") _continueRunButton = b;
+                }
+            }
+        }
+
+        private static bool IsCutsceneArtScreenActive()
+        {
+            WorldGeneration world = WorldGeneration.world;
+            return world != null
+                && world.cutsceneActive
+                && world.cutsceneUnder != null
+                && world.cutsceneUnder.gameObject.activeSelf
+                && !ScrollableText.textExists
+                && !PauseHandler.paused
+                && SettingsMenu.instance == null;
+        }
+
+        private bool UpdateCutsceneArtControls()
+        {
+            if (!IsCutsceneArtScreenActive())
+            {
+                _wasCutsceneArtActive = false;
+                _ignoreCutsceneAdvanceWhileHeld = false;
+                return false;
+            }
+
+            if (!_wasCutsceneArtActive)
+            {
+                _wasCutsceneArtActive = true;
+                _ignoreCutsceneAdvanceWhileHeld = GamepadInput.GetButton(GamepadButton.A) || GamepadInput.GetButton(GamepadButton.Menu);
+            }
+
+            if (_ignoreCutsceneAdvanceWhileHeld &&
+                !GamepadInput.GetButton(GamepadButton.A) &&
+                !GamepadInput.GetButton(GamepadButton.Menu))
+            {
+                _ignoreCutsceneAdvanceWhileHeld = false;
+            }
+
+            if (!_ignoreCutsceneAdvanceWhileHeld &&
+                (GamepadInput.GetButtonDown(GamepadButton.A) || GamepadInput.GetButtonDown(GamepadButton.Menu)))
+            {
+                // SurfaceBreachCutscene, MercEnding, and EscapeEnding all wait on KeyBinds.GetBind("attack")
+                InputHooks.SetVirtualAction("attack", false, true, false);
+            }
+
+            return true;
+        }
+
+        private void DrawSavePanelHints()
+        {
+            if (!IsSavePanelOpen()) return;
+            if (_saveAndExitButton == null && _continueRunButton == null)
+            {
+                CacheSavePanelButtons();
+            }
+
+            Color bg = new Color(0.05f, 0.06f, 0.08f, 0.92f);
+            DrawButtonHint(_saveAndExitButton, "[←] Save & Quit", bg, new Vector2(Screen.width * 0.35f, Screen.height * 0.32f));
+            DrawButtonHint(_continueRunButton, "[→] Continue", bg, new Vector2(Screen.width * 0.65f, Screen.height * 0.32f));
+        }
+
+        private static void DrawButtonHint(Button btn, string text, Color bg, Vector2 fallbackScreenPos)
+        {
+            Vector2 pos = fallbackScreenPos;
+            if (btn != null && btn.gameObject.activeInHierarchy)
+            {
+                RectTransform rt = btn.GetComponent<RectTransform>();
+                if (rt != null)
+                {
+                    Rect r = UIOverlayHelper.GetGuiRect(rt, 0f);
+                    float guiY = (r.yMax + 34f <= Screen.height) ? (r.yMax + 18f) : (r.y - 18f);
+                    pos = new Vector2(r.center.x, Screen.height - guiY);
+                }
+            }
+            UIOverlayHelper.DrawBadge(pos, text, bg, Color.white);
+        }
+
         private void LateUpdate()
         {
             float dt = Time.unscaledDeltaTime;
@@ -594,6 +788,16 @@ namespace CUSteamDeckMod
             SettingsTabController.OnGUI();
             GunHudController.OnGUI();
             SmartPickupController.OnGUI();
+            DrawSavePanelHints();
+            if (IsCutsceneArtScreenActive())
+            {
+                UIOverlayHelper.DrawBadge(
+                    new Vector2(Screen.width * 0.5f, 38f),
+                    "[A] Continue",
+                    new Color(0.05f, 0.06f, 0.08f, 0.88f),
+                    Color.white
+                );
+            }
             CursorAimController.OnGUI();
         }
     }

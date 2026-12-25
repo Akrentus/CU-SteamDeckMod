@@ -403,7 +403,7 @@ namespace CUSteamDeckMod.Loot
                     _slotOptions.Add(new SlotOption
                     {
                         Title = GetWearableSlotTitle(worn, limb),
-                        Subtitle = GetSafeItemName(worn),
+                        Subtitle = GetSafeSlotSubtitle(worn),
                         Available = sameWearSlot && limbUsable,
                         IsOccupied = true,
                         CanInteract = CanInteractItems(body, item, worn),
@@ -481,7 +481,7 @@ namespace CUSteamDeckMod.Loot
             bool occupied = currentInSlot != null;
 
             string sub = occupied
-                ? GetSafeItemName(currentInSlot)
+                ? GetSafeSlotSubtitle(currentInSlot)
                 : (canHold ? "Empty" : "Unavailable");
 
             _slotOptions.Add(new SlotOption
@@ -498,6 +498,16 @@ namespace CUSteamDeckMod.Loot
                 AngleRad = angleRad,
                 RadiusScale = radiusScale
             });
+        }
+
+        private static string GetSafeSlotSubtitle(Item item)
+        {
+            string name = GetSafeItemName(item);
+            if (item != null && item.TryGetComponent(out Container cont) && cont.maxWeight > 0.01f)
+            {
+                return $"{name}\n{cont.GetHoldingWeight():0.0}/{cont.maxWeight:0.0}u";
+            }
+            return name;
         }
 
         private static string GetWearableSlotTitle(Item wearableItem, Limb limb)
