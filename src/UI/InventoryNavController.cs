@@ -46,6 +46,18 @@ namespace CUSteamDeckMod.UI
             return UIOverlayHelper.GetScreenCenter(_selectedButton.GetComponent<RectTransform>());
         }
 
+        public static Item GetSelectedItem()
+        {
+            if (!IsActive || _selectedButton == null) return null;
+            return _selectedButton.GetItem();
+        }
+
+        public static RectTransform GetSelectedRectTransform()
+        {
+            if (!IsActive || _selectedButton == null) return null;
+            return _selectedButton.GetComponent<RectTransform>();
+        }
+
         public static bool IsActive
         {
             get
@@ -60,6 +72,7 @@ namespace CUSteamDeckMod.UI
                 if (MinigameBase.main != null && MinigameBase.main.currentMinigame != null) return false;
                 if (ScrollableText.textExists) return false;
                 if (LiquidTransfer.instance != null) return false;
+                if (TradeNavController.IsMenuOpen && !TradeNavController.IsInventoryFocused) return false;
                 return true;
             }
         }
@@ -147,7 +160,9 @@ namespace CUSteamDeckMod.UI
         private static void CollectVisibleSlots(PlayerCamera pc)
         {
             _slots.Clear();
-            if (pc.radialMenu != null && pc.radialMenu.gameObject.activeInHierarchy)
+            bool radialHiddenForTradeContainer = pc.tradeMenu != null && pc.tradeMenu.activeSelf &&
+                                                 pc.containerMenu != null && pc.containerMenu.activeSelf;
+            if (!radialHiddenForTradeContainer && pc.radialMenu != null && pc.radialMenu.gameObject.activeInHierarchy)
             {
                 InvButton[] radialBtns = pc.radialMenu.GetComponentsInChildren<InvButton>(false);
                 for (int i = 0; i < radialBtns.Length; i++)
@@ -535,6 +550,7 @@ namespace CUSteamDeckMod.UI
 
         private static void HandleDropX(PlayerCamera pc)
         {
+            if (pc.tradeMenu != null && pc.tradeMenu.activeSelf) return;
             if (!GamepadInput.GetButtonDown(GamepadButton.X)) return;
             if (_selectedButton == null) return;
 
@@ -612,6 +628,11 @@ namespace CUSteamDeckMod.UI
 
         private static void UpdateDescriptionPanel(PlayerCamera pc)
         {
+            if (pc.tradeMenu != null && pc.tradeMenu.activeSelf)
+            {
+                HideDescriptionPanel();
+                return;
+            }
             if (!_dpadDescActive || _selectedButton == null)
             {
                 HideDescriptionPanel();

@@ -57,6 +57,7 @@ namespace CUSteamDeckMod
             _suppressInventoryUntilYReleased = false;
             SmartPickupController.Reset();
             LiquidTransferNavController.Reset();
+            TradeNavController.Reset();
             InventoryNavController.Reset();
             WoundViewNavController.Reset();
             CraftingNavController.Reset();
@@ -119,6 +120,7 @@ namespace CUSteamDeckMod
 
             WoundViewNavController.Update();
             LiquidTransferNavController.Update();
+            TradeNavController.Update();
             InventoryNavController.Update();
             CraftingNavController.Update();
             SettingsTabController.Update();
@@ -260,9 +262,9 @@ namespace CUSteamDeckMod
                     );
                 }
             }
-            else if (InventoryNavController.IsActive && !consumedYForLootMenu && GamepadInput.GetButtonDown(GamepadButton.Y))
+            else if (InventoryNavController.IsActive && !TradeNavController.IsMenuOpen && !consumedYForLootMenu && GamepadInput.GetButtonDown(GamepadButton.Y))
             {
-                // Y also closes inventory cleanly
+                // Y also closes inventory cleanly (outside trade menu, where Y toggles focus sides)
                 InputHooks.SetVirtualAction("toggleinventory", false, true, false);
             }
 
@@ -297,6 +299,10 @@ namespace CUSteamDeckMod
                 if (LiquidTransferNavController.TryConsumeCancelB())
                 {
                     // Cancelled LiquidTransfer UI without confirming
+                }
+                else if (TradeNavController.TryConsumeCancelB())
+                {
+                    // Closed nested container or exited trade menu cleanly
                 }
                 else if (CraftingNavController.TryConsumeCancelB())
                 {
@@ -581,6 +587,7 @@ namespace CUSteamDeckMod
             }
 
             InventoryNavController.OnGUI();
+            TradeNavController.OnGUI();
             LiquidTransferNavController.OnGUI();
             WoundViewNavController.OnGUI();
             CraftingNavController.OnGUI();
