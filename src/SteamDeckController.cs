@@ -20,7 +20,6 @@ namespace CUSteamDeckMod
     {
         private static readonly PlayerCamera.SpeedType[] TimeSteps =
         {
-            PlayerCamera.SpeedType.Slowmo,
             PlayerCamera.SpeedType.Normal,
             PlayerCamera.SpeedType.Fast,
             PlayerCamera.SpeedType.SuperFast
@@ -554,7 +553,7 @@ namespace CUSteamDeckMod
             if (pc == null || pc.body == null || !pc.body.conscious) return;
             if (WorldGeneration.world != null && WorldGeneration.world.biomeDepth == 11) return;
 
-            int currentIdx = 1; // Default Normal
+            int currentIdx = 0; // Default Normal
             for (int i = 0; i < TimeSteps.Length; i++)
             {
                 if (TimeSteps[i] == pc.curTimeScale)
@@ -569,10 +568,6 @@ namespace CUSteamDeckMod
 
             PlayerCamera.SpeedType nextSpeed = TimeSteps[nextIdx];
             pc.SetTimeScale(nextSpeed, switchSound: true);
-            if (nextSpeed == PlayerCamera.SpeedType.Slowmo)
-            {
-                pc.PlayUISound(PlayerCamera.UISoundType.Time, 0.55f);
-            }
         }
 
         private void ResetSavePanelState()

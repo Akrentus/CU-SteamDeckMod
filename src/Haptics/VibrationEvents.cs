@@ -36,6 +36,7 @@ namespace CUSteamDeckMod.Haptics
         private static readonly HashSet<int> _killedEntityIds = new HashSet<int>();
 
         private static int _playerAttackDepth;
+        private static int _gunContextDepth;
 
         // Pain spike tracking (Body.averagePain is 0..100)
         private static bool _painInitialized;
@@ -44,15 +45,27 @@ namespace CUSteamDeckMod.Haptics
         private static float _painBaselineTimer;
         private static float _painCooldown;
 
+        // Hard impact cooldown
+        private static float _impactCooldown;
+
         // Bandage active wrapping tracking
         private static float _bandageActionTimer;
         private static float _bandageSwellProgress;
         private static float _lastBandageCondition = -1f;
 
+        // LastStandSequence tracking
+        private static bool _lastStandActive;
+        private static float _lastStandTimer;
+        private static float _lastStandBeatTimer;
+
+        // Radiation Geiger micro-tick tracking
+        private static float _radiationTickTimer;
+
         public static void ResetForNewScene()
         {
             _killedEntityIds.Clear();
             _playerAttackDepth = 0;
+            _gunContextDepth = 0;
 
             _painInitialized = false;
             _painBaseline = 0f;
@@ -60,9 +73,17 @@ namespace CUSteamDeckMod.Haptics
             _painBaselineTimer = 0f;
             _painCooldown = 0f;
 
+            _impactCooldown = 0f;
+
             _bandageActionTimer = 0f;
             _bandageSwellProgress = 0f;
             _lastBandageCondition = -1f;
+
+            _lastStandActive = false;
+            _lastStandTimer = 0f;
+            _lastStandBeatTimer = 0f;
+
+            _radiationTickTimer = 0f;
 
             HapticsController.StopAll(immediate: true);
         }
@@ -75,14 +96,19 @@ namespace CUSteamDeckMod.Haptics
                 HapticsController.ClearContinuous("lockpick_shake");
                 HapticsController.ClearContinuous("bandage_swell");
                 HapticsController.ClearContinuous("earthquake");
+                HapticsController.ClearContinuous("last_stand_rumble");
                 return;
             }
+
+            _impactCooldown = Mathf.Max(0f, _impactCooldown - unscaledDt);
 
             UpdateFatigueExertion();
             UpdateLockpickShake();
             UpdatePainSpike(unscaledDt);
             UpdateBandageSwell(unscaledDt);
             UpdateEarthquake();
+            UpdateLastStand(unscaledDt);
+            UpdateRadiation(unscaledDt);
         }
 
         // --- 1. Passive Fatigue Exertion (Pulsing Sharp Buzz) ---
@@ -251,6 +277,95 @@ namespace CUSteamDeckMod.Haptics
             }
         }
 
+        // --- 10. LastStandSequence (Rising Heartbeat + Low Rumble) ---
+
+        private static void UpdateLastStand(float unscaledDt)
+        {
+            if (!_lastStandActive)
+            {
+                HapticsController.ClearContinuous("last_stand_rumble");
+                return;
+            }
+
+            PlayerCamera pc = PlayerCamera.main;
+            Body body = pc != null ? pc.body : null;
+            bool panelActive = pc != null && pc.lastStandPanel != null && pc.lastStandPanel.activeSelf;
+
+            if (pc == null || body == null || !body.alive || (_lastStandTimer > 0.25f && !panelActive))
+            {
+                _lastStandActive = false;
+                _lastStandTimer = 0f;
+                _lastStandBeatTimer = 0f;
+                HapticsController.ClearContinuous("last_stand_rumble");
+                return;
+            }
+
+            _lastStandTimer += unscaledDt;
+
+            // Main climax lasts ~6.7s, then fades down smoothly while the panel fades out
+            if (_lastStandTimer <= 6.7f)
+            {
+                float progress = Mathf.Clamp01(_lastStandTimer / 6.7f);
+                float droneBoost = _lastStandTimer > 2.0f
+                    ? (0.85f + 0.15f * Mathf.Sin(Time.unscaledTime * 31f))
+                    : 0.7f;
+                float rumbleL = Mathf.Lerp(0.14f, 0.72f, progress) * droneBoost;
+                float rumbleR = Mathf.Lerp(0.04f, 0.28f, progress) * droneBoost;
+                HapticsController.SetContinuous("last_stand_rumble", rumbleL, rumbleR);
+
+                _lastStandBeatTimer -= unscaledDt;
+                if (_lastStandBeatTimer <= 0f)
+                {
+                    float beatL = Mathf.Lerp(0.45f, 0.94f, progress);
+                    float beatR = Mathf.Lerp(0.50f, 0.90f, progress);
+                    HapticsController.PlayPulse(beatL, beatR, 0.055f, HapticEnvelope.SharpDecay, tag: "last_stand_beat_1", replaceExisting: true);
+                    HapticsController.PlayPulse(beatL * 0.72f, beatR * 0.78f, 0.045f, HapticEnvelope.SharpDecay, tag: "last_stand_beat_2", replaceExisting: true, delaySeconds: 0.11f);
+                    _lastStandBeatTimer = Mathf.Lerp(0.95f, 0.42f, progress);
+                }
+            }
+            else
+            {
+                float fadeT = Mathf.Clamp01((_lastStandTimer - 6.7f) / 3.5f);
+                float fade = 1f - fadeT;
+                HapticsController.SetContinuous("last_stand_rumble", 0.55f * fade, 0.20f * fade);
+            }
+        }
+
+        // --- 11. Radiation Geiger Counter (Sporadic Micro-Ticks) ---
+
+        private static void UpdateRadiation(float unscaledDt)
+        {
+            PlayerCamera pc = PlayerCamera.main;
+            Body body = pc != null ? pc.body : null;
+            if (pc == null || body == null || !body.alive || WorldGeneration.unchipped)
+            {
+                _radiationTickTimer = 0f;
+                return;
+            }
+
+            float intensity = pc.irradiateIntensity;
+            if (intensity <= 0.01f)
+            {
+                _radiationTickTimer = 0f;
+                return;
+            }
+
+            _radiationTickTimer -= unscaledDt;
+            if (_radiationTickTimer <= 0f)
+            {
+                float norm = Mathf.Clamp01(intensity);
+                float left = Mathf.Lerp(0.0f, 0.05f, norm);
+                float right = Mathf.Lerp(0.14f, 0.28f, norm);
+                float duration = Mathf.Lerp(0.012f, 0.016f, norm);
+                HapticsController.PlayMicroTick(left, right, duration, tag: "radiation_tick");
+
+                // Sporadic Geiger-like interval scaling with radiation intensity, keeping a >= 60ms click floor
+                float minInterval = Mathf.Lerp(0.24f, 0.06f, norm);
+                float maxInterval = Mathf.Lerp(0.68f, 0.17f, norm);
+                _radiationTickTimer = Mathf.Max(0.06f, UnityEngine.Random.Range(minInterval, maxInterval));
+            }
+        }
+
         // --- Harmony Hooks ---
 
         // Track player melee/tool attack context for block break / kill
@@ -281,6 +396,7 @@ namespace CUSteamDeckMod.Haptics
         private static void GunFirePrefix(GunScript __instance)
         {
             _playerAttackDepth++;
+            _gunContextDepth++;
             PlayGunshotRumble(__instance);
         }
 
@@ -340,6 +456,126 @@ namespace CUSteamDeckMod.Haptics
             {
                 _playerAttackDepth--;
             }
+            if (_gunContextDepth > 0)
+            {
+                _gunContextDepth--;
+            }
+        }
+
+        // Track GunScript.Update context so "gunjam" triggers only from gun logic
+        [HarmonyPatch(typeof(GunScript), "Update")]
+        [HarmonyPrefix]
+        private static void GunUpdatePrefix()
+        {
+            _gunContextDepth++;
+        }
+
+        [HarmonyPatch(typeof(GunScript), "Update")]
+        [HarmonyFinalizer]
+        private static void GunUpdateFinalizer()
+        {
+            if (_gunContextDepth > 0)
+            {
+                _gunContextDepth--;
+            }
+        }
+
+        // 12. Gun Jam ("gunjam" sound trigger in GunScript.Update / GunScript.Fire -> dry double-thud stutter)
+        [HarmonyPatch(typeof(Sound), nameof(Sound.Play),
+            new[] { typeof(string), typeof(Vector2), typeof(bool), typeof(bool), typeof(Transform), typeof(float), typeof(float), typeof(bool), typeof(bool) })]
+        [HarmonyPrefix]
+        private static void SoundPlayStringPrefix(string clip)
+        {
+            if (PauseHandler.paused || _gunContextDepth <= 0) return;
+            if (clip == "gunjam")
+            {
+                HapticsController.PlayPulse(0.55f, 0.85f, 0.045f, HapticEnvelope.SharpDecay, tag: "gun_jam_1", replaceExisting: true);
+                HapticsController.PlayPulse(0.70f, 0.90f, 0.060f, HapticEnvelope.SharpDecay, tag: "gun_jam_2", replaceExisting: true, delaySeconds: 0.075f);
+            }
+        }
+
+        // 13. Injuries & Hard Impacts (Dismember > BreakBone > Dislocate > hard ImpactDamage)
+        [HarmonyPatch(typeof(Limb), nameof(Limb.Dismember))]
+        [HarmonyPrefix]
+        private static void LimbDismemberPrefix(Limb __instance, out bool __state)
+        {
+            __state = __instance != null && __instance.dismembered;
+        }
+
+        [HarmonyPatch(typeof(Limb), nameof(Limb.Dismember))]
+        [HarmonyPostfix]
+        private static void LimbDismemberPostfix(Limb __instance, bool __state)
+        {
+            if (PauseHandler.paused || __instance == null || __state) return;
+            if (PlayerCamera.main == null || __instance.body != PlayerCamera.main.body) return;
+            if (!__instance.dismembered) return;
+
+            HapticsController.PlayHeavyThud(1.00f, 1.00f, 0.520f, tag: "limb_dismember", holdSeconds: 0.240f);
+        }
+
+        [HarmonyPatch(typeof(Limb), nameof(Limb.BreakBone))]
+        [HarmonyPrefix]
+        private static void LimbBreakBonePrefix(Limb __instance, out bool __state)
+        {
+            __state = __instance != null && __instance.broken;
+        }
+
+        [HarmonyPatch(typeof(Limb), nameof(Limb.BreakBone))]
+        [HarmonyPostfix]
+        private static void LimbBreakBonePostfix(Limb __instance, bool __state)
+        {
+            if (PauseHandler.paused || __instance == null || __state) return;
+            if (PlayerCamera.main == null || __instance.body != PlayerCamera.main.body) return;
+            if (!__instance.broken) return;
+
+            HapticsController.PlayHeavyThud(0.92f, 0.96f, 0.340f, tag: "limb_break", holdSeconds: 0.140f);
+        }
+
+        [HarmonyPatch(typeof(Limb), nameof(Limb.Dislocate))]
+        [HarmonyPrefix]
+        private static void LimbDislocatePrefix(Limb __instance, out bool __state)
+        {
+            __state = __instance != null && __instance.dislocated;
+        }
+
+        [HarmonyPatch(typeof(Limb), nameof(Limb.Dislocate))]
+        [HarmonyPostfix]
+        private static void LimbDislocatePostfix(Limb __instance, bool __state)
+        {
+            if (PauseHandler.paused || __instance == null || __state) return;
+            if (PlayerCamera.main == null || __instance.body != PlayerCamera.main.body) return;
+            if (!__instance.dislocated) return;
+
+            HapticsController.PlayHeavyThud(0.72f, 0.82f, 0.220f, tag: "limb_dislocate", holdSeconds: 0.070f);
+        }
+
+        [HarmonyPatch(typeof(Limb), nameof(Limb.ImpactDamage))]
+        [HarmonyPostfix]
+        private static void LimbImpactDamagePostfix(Limb __instance, float force)
+        {
+            if (PauseHandler.paused || __instance == null || _impactCooldown > 0f) return;
+            if (PlayerCamera.main == null || __instance.body != PlayerCamera.main.body) return;
+
+            float threshold = __instance.body.jumpSpeed * 2.0f;
+            if (force < threshold) return;
+
+            float t = Mathf.Clamp01((force - threshold) / Mathf.Max(0.01f, __instance.body.jumpSpeed * 3.0f));
+            float left = Mathf.Lerp(0.35f, 0.65f, t);
+            float right = Mathf.Lerp(0.28f, 0.58f, t);
+            float duration = Mathf.Lerp(0.090f, 0.170f, t);
+            HapticsController.PlayHeavyThud(left, right, duration, tag: "limb_impact");
+            _impactCooldown = 0.22f;
+        }
+
+        // 14. LastStandSequence trigger (PlayerCamera.LastStandSequence)
+        [HarmonyPatch(typeof(PlayerCamera), nameof(PlayerCamera.LastStandSequence))]
+        [HarmonyPrefix]
+        private static void LastStandSequencePrefix(PlayerCamera __instance)
+        {
+            if (PlayerCamera.main != __instance) return;
+            _lastStandActive = true;
+            _lastStandTimer = 0f;
+            _lastStandBeatTimer = 0f;
         }
 
         // 4. WoundView Heartbeat Sync (Micro-Tick)
