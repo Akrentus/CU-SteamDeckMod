@@ -1,0 +1,33 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net472</TargetFramework>
+    <AssemblyName>CUSteamDeckMod</AssemblyName>
+    <LangVersion>latest</LangVersion>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <GameDir>/home/uventus/.local/share/Steam/steamapps/common/Casualties Unknown</GameDir>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Compile Remove="GameSource\**" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.NETFramework.ReferenceAssemblies" Version="1.0.3" PrivateAssets="all" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Reference Include="$(GameDir)/BepInEx/core/BepInEx.dll" Private="false" />
+    <Reference Include="$(GameDir)/BepInEx/core/0Harmony.dll" Private="false" />
+    <Reference Include="$(GameDir)/CasualtiesUnknown_Data/Managed/Assembly-CSharp.dll" Private="false" />
+    <Reference Include="$(GameDir)/CasualtiesUnknown_Data/Managed/UnityEngine.dll" Private="false" />
+    <Reference Include="$(GameDir)/CasualtiesUnknown_Data/Managed/UnityEngine.CoreModule.dll" Private="false" />
+    <Reference Include="$(GameDir)/CasualtiesUnknown_Data/Managed/UnityEngine.InputLegacyModule.dll" Private="false" />
+    <Reference Include="$(GameDir)/CasualtiesUnknown_Data/Managed/UnityEngine.Physics2DModule.dll" Private="false" />
+    <Reference Include="$(GameDir)/CasualtiesUnknown_Data/Managed/UnityEngine.IMGUIModule.dll" Private="false" />
+    <Reference Include="$(GameDir)/CasualtiesUnknown_Data/Managed/UnityEngine.UI.dll" Private="false" />
+    <Reference Include="$(GameDir)/CasualtiesUnknown_Data/Managed/UnityEngine.UIModule.dll" Private="false" />
+    <Reference Include="$(GameDir)/CasualtiesUnknown_Data/Managed/Unity.TextMeshPro.dll" Private="false" />
+    <Reference Include="$(GameDir)/CasualtiesUnknown_Data/Managed/Unity.RenderPipelines.Universal.Runtime.dll" Private="false" />
+    <Reference Include="$(GameDir)/CasualtiesUnknown_Data/Managed/UnityEngine.TextRenderingModule.dll" Private="false" />
+  </ItemGroup>
+</Project>
