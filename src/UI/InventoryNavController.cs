@@ -59,6 +59,7 @@ namespace CUSteamDeckMod.UI
                 if (pc.itemCustomizer != null && pc.itemCustomizer.activeSelf) return false;
                 if (MinigameBase.main != null && MinigameBase.main.currentMinigame != null) return false;
                 if (ScrollableText.textExists) return false;
+                if (LiquidTransfer.instance != null) return false;
                 return true;
             }
         }

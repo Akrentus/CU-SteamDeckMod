@@ -1,27 +1,35 @@
+using System;
 using System.Collections.Generic;
 using System.Reflection;
+using System.Runtime.CompilerServices;
 using CUSteamDeckMod.Input;
 using HarmonyLib;
+using TMPro;
 using UnityEngine;
+using UnityEngine.EventSystems;
 using UnityEngine.UI;
 
 namespace CUSteamDeckMod.UI
 {
     /// <summary>
     /// Crafting menu (Menu button) D-Pad navigation:
-    /// - Up/Down browses recipe list (auto-scrolling ScrollRect).
+    /// - Up/Down browses recipe list (auto-scrolling ScrollRect) and moves up into the search field.
     /// - Left/Right switches category tabs and moves focus to the Craft button.
-    /// - White outline/bar highlights the active recipe, category tab, or Craft button.
-    /// - A or LT confirms crafting.
+    /// - White outline/bar highlights the active recipe, search field, category tab, or Craft button.
+    /// - A on the search field focuses the TMP_InputField and opens Steam Deck's floating OSK.
+    /// - A or LT confirms crafting on recipes / Craft button.
     /// </summary>
     public static class CraftingNavController
     {
         private enum CraftFocus
         {
+            SearchField,
             RecipeList,
             CategoryTabs,
             CraftButton
         }
+
+        private const float SearchFocusGraceSeconds = 0.25f;
 
         private static readonly FieldInfo _recipeObjectsField =
             AccessTools.Field(typeof(PlayerCamera), "recipeObjects");
@@ -29,13 +37,24 @@ namespace CUSteamDeckMod.UI
         private static readonly FieldInfo _selectedCategoryField =
             AccessTools.Field(typeof(PlayerCamera), "selectedRecipeCategory");
 
+        private static readonly FieldInfo _steamInitializedField =
+            AccessTools.Field(typeof(SteamManager), "initialized");
+
         private static CraftFocus _focus = CraftFocus.RecipeList;
         private static int _recipeIndex;
         private static int _categoryIndex;
         private static bool _wasOpen;
         private static Button _cachedCraftButton;
 
-        public static bool IsActive
+        // Search input / Steam Deck OSK state
+        private static bool _searchEditRequested;
+        private static bool _steamOskOpen;
+        private static bool _sawFieldFocused;
+        private static bool _wasTypingInSearch;
+        private static bool _suppressNavOneFrame;
+        private static float _searchOpenTime;
+
+        private static bool IsCraftingOpen
         {
             get
             {
@@ -43,25 +62,81 @@ namespace CUSteamDeckMod.UI
                 if (pc == null || pc.body == null) return false;
                 if (pc.craftingPanel == null || !pc.craftingPanel.activeSelf) return false;
                 if (PauseHandler.paused || SettingsMenu.instance != null) return false;
-                if (pc.recipeFilterField != null && pc.recipeFilterField.isFocused) return false;
                 return true;
+            }
+        }
+
+        public static bool IsTypingInSearch
+        {
+            get
+            {
+                if (!IsCraftingOpen) return false;
+                PlayerCamera pc = PlayerCamera.main;
+                if (pc.recipeFilterField != null && pc.recipeFilterField.isFocused) return true;
+                if (_steamOskOpen) return true;
+                if (_searchEditRequested && !_sawFieldFocused && (Time.unscaledTime - _searchOpenTime) < SearchFocusGraceSeconds)
+                {
+                    return true;
+                }
+                return false;
+            }
+        }
+
+        public static bool IsActive
+        {
+            get
+            {
+                return IsCraftingOpen && !IsTypingInSearch;
             }
         }
 
         public static void Reset()
         {
+            if (_steamOskOpen)
+            {
+                SafeDismissOsk();
+            }
             _focus = CraftFocus.RecipeList;
             _recipeIndex = 0;
             _categoryIndex = 0;
             _wasOpen = false;
             _cachedCraftButton = null;
+            ClearSearchEditState();
+        }
+
+        private static void ClearSearchEditState()
+        {
+            _searchEditRequested = false;
+            _steamOskOpen = false;
+            _sawFieldFocused = false;
+            _wasTypingInSearch = false;
+            _suppressNavOneFrame = false;
+            _searchOpenTime = 0f;
+        }
+
+        public static bool TryConsumeCancelB()
+        {
+            if (!IsTypingInSearch) return false;
+
+            PlayerCamera pc = PlayerCamera.main;
+            ExitSearchEdit(pc, dismissOsk: true);
+            _suppressNavOneFrame = true;
+            return true;
+        }
+
+        private static bool IsSearchFieldAvailable(PlayerCamera pc)
+        {
+            return pc != null
+                && pc.recipeFilterField != null
+                && pc.recipeFilterField.gameObject.activeInHierarchy
+                && pc.recipeFilterField.interactable;
         }
 
         public static void Update()
         {
-            if (!IsActive)
+            if (!IsCraftingOpen)
             {
-                if (_wasOpen) Reset();
+                if (_wasOpen || _steamOskOpen || _searchEditRequested) Reset();
                 return;
             }
 
@@ -72,6 +147,49 @@ namespace CUSteamDeckMod.UI
                 _focus = CraftFocus.RecipeList;
                 _recipeIndex = 0;
                 _cachedCraftButton = FindDoCraftButton(pc);
+            }
+
+            bool fieldFocused = pc.recipeFilterField != null && pc.recipeFilterField.isFocused;
+            if (fieldFocused)
+            {
+                _sawFieldFocused = true;
+            }
+
+            // If user opened search via A/OSK and then unfocused the field (e.g. Enter on OSK or clicked away),
+            // dismiss OSK and restore D-Pad navigation cleanly.
+            if (_searchEditRequested && _sawFieldFocused && !fieldFocused)
+            {
+                ExitSearchEdit(pc, dismissOsk: _steamOskOpen);
+                _suppressNavOneFrame = true;
+            }
+
+            bool typing = IsTypingInSearch;
+            if (typing)
+            {
+                _wasTypingInSearch = true;
+                // Keep Steam Deck OSK callback registered/polled via SteamManager while typing;
+                // isolate all D-Pad / A / X / Y crafting actions until typing finishes.
+                return;
+            }
+
+            if (_wasTypingInSearch)
+            {
+                _wasTypingInSearch = false;
+                _searchEditRequested = false;
+                _sawFieldFocused = false;
+                if (IsSearchFieldAvailable(pc))
+                {
+                    _focus = CraftFocus.SearchField;
+                }
+                _recipeIndex = 0;
+                // Swallow inputs on the exact frame typing exits (e.g., OSK confirm/Enter/A)
+                return;
+            }
+
+            if (_suppressNavOneFrame)
+            {
+                _suppressNavOneFrame = false;
+                return;
             }
 
             SyncCategoryIndex(pc);
@@ -90,6 +208,9 @@ namespace CUSteamDeckMod.UI
 
             switch (_focus)
             {
+                case CraftFocus.SearchField:
+                    UpdateSearchFieldFocus(pc, recipes, catCount);
+                    break;
                 case CraftFocus.RecipeList:
                     UpdateRecipeListFocus(pc, recipes, catCount);
                     break;
@@ -102,12 +223,188 @@ namespace CUSteamDeckMod.UI
             }
         }
 
+        private static void UpdateSearchFieldFocus(PlayerCamera pc, List<GameObject> recipes, int catCount)
+        {
+            if (!IsSearchFieldAvailable(pc))
+            {
+                _focus = CraftFocus.RecipeList;
+                return;
+            }
+
+            if (GamepadInput.GetDPadStep(GamepadButton.DPadDown))
+            {
+                _focus = CraftFocus.RecipeList;
+                _recipeIndex = 0;
+                if (recipes.Count > 0)
+                {
+                    SelectRecipeAt(pc, recipes, 0);
+                }
+                else
+                {
+                    pc.PlayUISound(PlayerCamera.UISoundType.MiniClick);
+                }
+            }
+            else if (GamepadInput.GetDPadStep(GamepadButton.DPadLeft) && catCount > 0)
+            {
+                _focus = CraftFocus.CategoryTabs;
+                pc.PlayUISound(PlayerCamera.UISoundType.MiniClick);
+            }
+            else if (GamepadInput.GetDPadStep(GamepadButton.DPadRight))
+            {
+                if (_cachedCraftButton == null) _cachedCraftButton = FindDoCraftButton(pc);
+                if (_cachedCraftButton != null)
+                {
+                    _focus = CraftFocus.CraftButton;
+                    pc.PlayUISound(PlayerCamera.UISoundType.MiniClick);
+                }
+            }
+
+            if (GamepadInput.GetButtonDown(GamepadButton.A))
+            {
+                BeginSearchEdit(pc);
+            }
+        }
+
+        private static void BeginSearchEdit(PlayerCamera pc)
+        {
+            TMP_InputField field = pc.recipeFilterField;
+            if (field == null || !field.gameObject.activeInHierarchy || !field.interactable) return;
+
+            _searchEditRequested = true;
+            _searchOpenTime = Time.unscaledTime;
+            _sawFieldFocused = false;
+            _wasTypingInSearch = true;
+
+            if (EventSystem.current != null)
+            {
+                EventSystem.current.SetSelectedGameObject(field.gameObject, new BaseEventData(EventSystem.current));
+            }
+            field.Select();
+            field.ActivateInputField();
+
+            // Place caret at end so typing appends to any existing filter text
+            int len = field.text != null ? field.text.Length : 0;
+            field.caretPosition = len;
+            field.selectionAnchorPosition = len;
+            field.selectionFocusPosition = len;
+            field.ForceLabelUpdate();
+
+            if (field.isFocused)
+            {
+                _sawFieldFocused = true;
+            }
+
+            // Open Steam Deck native floating on-screen keyboard if Steamworks is initialized
+            _steamOskOpen = false;
+            if (IsSteamInitialized())
+            {
+                Rect guiRect = UIOverlayHelper.GetGuiRect(field.GetComponent<RectTransform>(), 0f);
+                _steamOskOpen = SafeShowOskSingleLine(
+                    Mathf.RoundToInt(guiRect.x),
+                    Mathf.RoundToInt(guiRect.y),
+                    Mathf.RoundToInt(guiRect.width),
+                    Mathf.RoundToInt(guiRect.height)
+                );
+            }
+
+            pc.PlayUISound(PlayerCamera.UISoundType.Click);
+        }
+
+        private static void ExitSearchEdit(PlayerCamera pc, bool dismissOsk)
+        {
+            if (dismissOsk)
+            {
+                SafeDismissOsk();
+            }
+
+            _steamOskOpen = false;
+            _searchEditRequested = false;
+            _sawFieldFocused = false;
+            _wasTypingInSearch = false;
+
+            if (pc != null && pc.recipeFilterField != null)
+            {
+                TMP_InputField field = pc.recipeFilterField;
+                if (field.isFocused)
+                {
+                    field.DeactivateInputField();
+                }
+                if (EventSystem.current != null && EventSystem.current.currentSelectedGameObject == field.gameObject)
+                {
+                    EventSystem.current.SetSelectedGameObject(null);
+                }
+                if (IsSearchFieldAvailable(pc))
+                {
+                    _focus = CraftFocus.SearchField;
+                }
+            }
+        }
+
+        private static void OnSteamOskDismissed()
+        {
+            if (!_steamOskOpen) return;
+            PlayerCamera pc = PlayerCamera.main;
+            ExitSearchEdit(pc, dismissOsk: false);
+            _suppressNavOneFrame = true;
+        }
+
+        private static bool _loggedOskUnavailable;
+
+        private static bool SafeShowOskSingleLine(int x, int y, int width, int height)
+        {
+            try
+            {
+                return SteamOskBridge.TryShowSingleLine(x, y, width, height, OnSteamOskDismissed);
+            }
+            catch (Exception ex)
+            {
+                if (!_loggedOskUnavailable)
+                {
+                    _loggedOskUnavailable = true;
+                    Plugin.Log?.LogWarning($"Steam floating keyboard unavailable: {ex.Message}");
+                }
+                return false;
+            }
+        }
+
+        private static void SafeDismissOsk()
+        {
+            try
+            {
+                SteamOskBridge.TryDismiss();
+            }
+            catch (Exception ex)
+            {
+                if (!_loggedOskUnavailable)
+                {
+                    _loggedOskUnavailable = true;
+                    Plugin.Log?.LogWarning($"Steam floating keyboard dismiss failed: {ex.Message}");
+                }
+            }
+        }
+
+        private static bool IsSteamInitialized()
+        {
+            if (SteamManager.instance == null || _steamInitializedField == null) return false;
+            object val = _steamInitializedField.GetValue(SteamManager.instance);
+            return val is bool b && b;
+        }
+
         private static void UpdateRecipeListFocus(PlayerCamera pc, List<GameObject> recipes, int catCount)
         {
-            if (GamepadInput.GetDPadStep(GamepadButton.DPadUp) && recipes.Count > 0)
+            if (GamepadInput.GetDPadStep(GamepadButton.DPadUp))
             {
-                _recipeIndex = (_recipeIndex - 1 + recipes.Count) % recipes.Count;
-                SelectRecipeAt(pc, recipes, _recipeIndex);
+                if ((recipes.Count == 0 || _recipeIndex == 0) && IsSearchFieldAvailable(pc))
+                {
+                    _focus = CraftFocus.SearchField;
+                    pc.PlayUISound(PlayerCamera.UISoundType.MiniClick);
+                    return;
+                }
+                if (recipes.Count > 0)
+                {
+                    _recipeIndex = (_recipeIndex - 1 + recipes.Count) % recipes.Count;
+                    SelectRecipeAt(pc, recipes, _recipeIndex);
+                }
             }
             else if (GamepadInput.GetDPadStep(GamepadButton.DPadDown) && recipes.Count > 0)
             {
@@ -174,7 +471,7 @@ namespace CUSteamDeckMod.UI
             }
             else if (GamepadInput.GetDPadStep(GamepadButton.DPadUp))
             {
-                _focus = CraftFocus.CraftButton;
+                _focus = IsSearchFieldAvailable(pc) ? CraftFocus.SearchField : CraftFocus.CraftButton;
                 pc.PlayUISound(PlayerCamera.UISoundType.MiniClick);
             }
         }
@@ -186,11 +483,19 @@ namespace CUSteamDeckMod.UI
                 _focus = CraftFocus.RecipeList;
                 pc.PlayUISound(PlayerCamera.UISoundType.MiniClick);
             }
-            else if (GamepadInput.GetDPadStep(GamepadButton.DPadUp) && recipes.Count > 0)
+            else if (GamepadInput.GetDPadStep(GamepadButton.DPadUp))
             {
-                _focus = CraftFocus.RecipeList;
-                _recipeIndex = (_recipeIndex - 1 + recipes.Count) % recipes.Count;
-                SelectRecipeAt(pc, recipes, _recipeIndex);
+                if (recipes.Count > 0)
+                {
+                    _focus = CraftFocus.RecipeList;
+                    _recipeIndex = (_recipeIndex - 1 + recipes.Count) % recipes.Count;
+                    SelectRecipeAt(pc, recipes, _recipeIndex);
+                }
+                else if (IsSearchFieldAvailable(pc))
+                {
+                    _focus = CraftFocus.SearchField;
+                    pc.PlayUISound(PlayerCamera.UISoundType.MiniClick);
+                }
             }
             else if (GamepadInput.GetDPadStep(GamepadButton.DPadDown) && recipes.Count > 0)
             {
@@ -305,11 +610,29 @@ namespace CUSteamDeckMod.UI
 
         public static void OnGUI()
         {
-            if (!IsActive) return;
+            if (!IsCraftingOpen) return;
             PlayerCamera pc = PlayerCamera.main;
             if (pc == null) return;
 
-            if (_focus == CraftFocus.CategoryTabs && pc.recipeCategorySelectImages != null &&
+            if (IsTypingInSearch)
+            {
+                if (pc.recipeFilterField != null && pc.recipeFilterField.gameObject.activeInHierarchy)
+                {
+                    Rect r = UIOverlayHelper.GetGuiRect(pc.recipeFilterField.GetComponent<RectTransform>(), 3f);
+                    UIOverlayHelper.DrawOutline(r, new Color(0.35f, 0.85f, 1f, 0.95f), 3f);
+                }
+                return;
+            }
+
+            if (_focus == CraftFocus.SearchField)
+            {
+                if (pc.recipeFilterField != null && pc.recipeFilterField.gameObject.activeInHierarchy)
+                {
+                    Rect r = UIOverlayHelper.GetGuiRect(pc.recipeFilterField.GetComponent<RectTransform>(), 3f);
+                    UIOverlayHelper.DrawOutline(r, Color.white, 3f);
+                }
+            }
+            else if (_focus == CraftFocus.CategoryTabs && pc.recipeCategorySelectImages != null &&
                 _categoryIndex >= 0 && _categoryIndex < pc.recipeCategorySelectImages.Length)
             {
                 Image img = pc.recipeCategorySelectImages[_categoryIndex];
@@ -342,6 +665,67 @@ namespace CUSteamDeckMod.UI
                         UIOverlayHelper.DrawSolidRect(new Rect(r.x, r.y, 6f, r.height), Color.white);
                     }
                 }
+            }
+        }
+
+        /// <summary>
+        /// Isolated Steamworks.NET wrapper so Steamworks types are only loaded if Steam is initialized.
+        /// Fails gracefully on PC/non-Big-Picture or if Steamworks is unavailable.
+        /// </summary>
+        private static class SteamOskBridge
+        {
+            private static bool _loggedUnavailable;
+            private static Action _onDismissed;
+            private static object _dismissedCallback;
+
+            [MethodImpl(MethodImplOptions.NoInlining)]
+            public static bool TryShowSingleLine(int x, int y, int width, int height, Action onDismissed)
+            {
+                try
+                {
+                    EnsureDismissCallback();
+                    _onDismissed = onDismissed;
+                    return Steamworks.SteamUtils.ShowFloatingGamepadTextInput(
+                        Steamworks.EFloatingGamepadTextInputMode.k_EFloatingGamepadTextInputModeModeSingleLine,
+                        x, y, width, height
+                    );
+                }
+                catch (Exception ex)
+                {
+                    if (!_loggedUnavailable)
+                    {
+                        _loggedUnavailable = true;
+                        Plugin.Log?.LogWarning($"Steam floating keyboard unavailable: {ex.Message}");
+                    }
+                    return false;
+                }
+            }
+
+            [MethodImpl(MethodImplOptions.NoInlining)]
+            public static void TryDismiss()
+            {
+                try
+                {
+                    _onDismissed = null;
+                    Steamworks.SteamUtils.DismissFloatingGamepadTextInput();
+                }
+                catch (Exception ex)
+                {
+                    if (!_loggedUnavailable)
+                    {
+                        _loggedUnavailable = true;
+                        Plugin.Log?.LogWarning($"Steam floating keyboard dismiss failed: {ex.Message}");
+                    }
+                }
+            }
+
+            [MethodImpl(MethodImplOptions.NoInlining)]
+            private static void EnsureDismissCallback()
+            {
+                if (_dismissedCallback != null) return;
+                _dismissedCallback = Steamworks.Callback<Steamworks.FloatingGamepadTextInputDismissed_t>.Create(
+                    _ => _onDismissed?.Invoke()
+                );
             }
         }
     }

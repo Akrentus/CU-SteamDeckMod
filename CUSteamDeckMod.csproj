@@ -29,5 +29,6 @@
     <Reference Include="$(GameDir)/CasualtiesUnknown_Data/Managed/Unity.TextMeshPro.dll" Private="false" />
     <Reference Include="$(GameDir)/CasualtiesUnknown_Data/Managed/Unity.RenderPipelines.Universal.Runtime.dll" Private="false" />
     <Reference Include="$(GameDir)/CasualtiesUnknown_Data/Managed/UnityEngine.TextRenderingModule.dll" Private="false" />
+    <Reference Include="$(GameDir)/CasualtiesUnknown_Data/Managed/com.rlabrecque.steamworks.net.dll" Private="false" />
   </ItemGroup>
 </Project>

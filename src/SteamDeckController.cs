@@ -56,6 +56,7 @@ namespace CUSteamDeckMod
             _suppressSwapHandsUntilXReleased = false;
             _suppressInventoryUntilYReleased = false;
             SmartPickupController.Reset();
+            LiquidTransferNavController.Reset();
             InventoryNavController.Reset();
             WoundViewNavController.Reset();
             CraftingNavController.Reset();
@@ -117,6 +118,7 @@ namespace CUSteamDeckMod
             bool consumedBForLootMenu = slotMenuWasOpen && !SmartPickupController.IsSlotMenuOpen;
 
             WoundViewNavController.Update();
+            LiquidTransferNavController.Update();
             InventoryNavController.Update();
             CraftingNavController.Update();
             SettingsTabController.Update();
@@ -265,7 +267,7 @@ namespace CUSteamDeckMod
             }
 
             // View -> Health Menu (R) | Menu -> Crafting Menu (C)
-            if (pc != null && !PauseHandler.paused && SettingsMenu.instance == null && !SmartPickupController.IsSlotMenuOpen && !ScrollableText.textExists)
+            if (pc != null && !PauseHandler.paused && SettingsMenu.instance == null && !SmartPickupController.IsSlotMenuOpen && !ScrollableText.textExists && !CraftingNavController.IsTypingInSearch)
             {
                 if (GamepadInput.GetButtonDown(GamepadButton.View))
                 {
@@ -292,7 +294,15 @@ namespace CUSteamDeckMod
             // B everywhere -> cancel sub-action / close current menu / pause
             if (!consumedBForLootMenu && GamepadInput.GetButtonDown(GamepadButton.B))
             {
-                if (WoundViewNavController.TryConsumeCancelB())
+                if (LiquidTransferNavController.TryConsumeCancelB())
+                {
+                    // Cancelled LiquidTransfer UI without confirming
+                }
+                else if (CraftingNavController.TryConsumeCancelB())
+                {
+                    // Exiting crafting search typing / Steam OSK; keep crafting panel open
+                }
+                else if (WoundViewNavController.TryConsumeCancelB())
                 {
                     // Sub-action (sleep confirm or workout menu) consumed B; keep WoundView open
                 }
@@ -429,6 +439,7 @@ namespace CUSteamDeckMod
                     InputHooks.VirtualMouse0Held |= ltHeld;
                     InputHooks.VirtualMouse0Down |= ltDown;
                     InputHooks.VirtualMouse0Up |= ltUp;
+                    InputHooks.SetVirtualAction("attack", ltHeld, ltDown, ltUp);
 
                     // Prevent LT from triggering world attacks when it simulates Mouse0 in UI/minigames
                     if (!rtHeld && !realMouse0Held)
@@ -570,6 +581,7 @@ namespace CUSteamDeckMod
             }
 
             InventoryNavController.OnGUI();
+            LiquidTransferNavController.OnGUI();
             WoundViewNavController.OnGUI();
             CraftingNavController.OnGUI();
             SettingsTabController.OnGUI();
